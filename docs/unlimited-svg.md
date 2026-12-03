@@ -44,6 +44,34 @@ python scripts/convert_unlimited_svg.py \
 That mode writes `REPACKAGED.txt` so provenance is explicit. Preserve `LICENSE` / license notices and attribute both
 Baidu (upstream MIT model) and the exporter author.
 
+## INT8 weight-only quantization
+
+The decoder is MoE: most of its weights live in rank-3 expert tensors selected dynamically with `Gather`. Standard
+`MatMulNBits` quantization therefore leaves those tensors in fp16. Use the two dedicated commands together:
+
+```sh
+modelsuite quantize-weights \
+  artifacts/Unlimited-SVG-ONNX/encoder/unlsvg-encoder-fp32.onnx \
+  -o artifacts/Unlimited-SVG-ONNX-int8/encoder/unlsvg-encoder-int8.onnx \
+  --bits 8 --check
+
+modelsuite quantize-moe \
+  artifacts/Unlimited-SVG-ONNX/decoder/unlsvg-decoder-fp16.onnx \
+  -o artifacts/Unlimited-SVG-ONNX-int8/decoder/unlsvg-decoder-moe-int8.onnx \
+  --check
+```
+
+`quantize-moe` gathers the packed int8 expert first and dequantizes only the selected expert rows, avoiding a runtime
+copy of every expert in fp16. On the published conversion this reduces the encoder from about 1.53 GiB to 427 MiB and
+the decoder output total from about 5.5 GiB to 3.2 GiB. The decoder rewrite used 22 expert tensors and 132 Gather
+consumers in validation. In a deterministic CPU smoke input the int8 encoder output had cosine similarity 0.99785
+against fp32 and the int8 decoder logits had cosine similarity 0.99741 against fp16 with the same top-1 token. Conversion
+is CPU post-processing: peak RAM was about 3.3 GiB for the encoder and 14.0 GiB for the decoder including the ONNX
+Runtime load check, so a 16 GiB machine is close but sufficient; omit `--check` for lower peak memory.
+
+INT4 is exposed through `quantize-weights --bits 4` for dense graphs, but the MoE decoder command intentionally supports
+only int8: experiments with int4 expert weights fit in memory yet caused large logit error and changed predicted tokens.
+
 ## Upload
 
 The recipe output is not a modelsuite artifact manifest, so use the official Hugging Face CLI:

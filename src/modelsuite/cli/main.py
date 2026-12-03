@@ -6,6 +6,8 @@
     modelsuite optimize  <artifact> --precision fp16
     modelsuite validate  [<model>] <artifact>    structural, parity, dynamic-shape, stateful, provider and quality checks
     modelsuite benchmark <artifact>
+    modelsuite quantize-weights <model.onnx>   dense MatMulNBits weight-only quantization
+    modelsuite quantize-moe <model.onnx>       Gather-selected MoE expert weight quantization
     modelsuite providers                         which execution providers actually work here
     modelsuite adapters                          registered adapters and exporters
 """
@@ -112,6 +114,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--revision", help="target branch/revision")
     p.add_argument("--commit-message", default="Upload ONNX conversion artifact")
     p.add_argument("--allow-unverified-license", action="store_true", help="upload even when the manifest cannot prove redistribution is allowed")
+
+    p = sub.add_parser("quantize-moe", help="quantize dynamically gathered MoE expert weights to int8")
+    add_common(p)
+    p.add_argument("model", help="input ONNX model containing rank-3 expert initializers consumed by Gather")
+    p.add_argument("-o", "--output", required=True, help="output .onnx path; external weights are written beside it")
+    p.add_argument("--pattern", default=None, help="regex for expert initializer names (default: Unlimited-SVG/Deepseek-style layers.N.moe.w13/w2)")
+    p.add_argument("--check", action="store_true", help="load the quantized model with ONNX Runtime after writing it")
+
+    p = sub.add_parser("quantize-weights", help="weight-only MatMulNBits quantization for dense ONNX graphs")
+    add_common(p)
+    p.add_argument("model", help="input ONNX model")
+    p.add_argument("-o", "--output", required=True, help="output .onnx path; external weights are written beside it")
+    p.add_argument("--bits", type=int, choices=[4, 8], default=8)
+    p.add_argument("--block-size", type=int, default=128)
+    p.add_argument("--asymmetric", action="store_true", help="use asymmetric instead of symmetric quantization")
+    p.add_argument("--check", action="store_true", help="load the quantized model with ONNX Runtime after writing it")
 
     p = sub.add_parser("optimize", help="add precision / quantisation / graph-optimised variants to an artifact")
     add_common(p)
@@ -311,6 +329,52 @@ def cmd_publish(args) -> int:
     return EXIT_OK
 
 
+def cmd_quantize_moe(args) -> int:
+    from ..optimization.moe_quant import DEFAULT_MOE_PATTERN, quantize_moe_gather_int8
+    result = quantize_moe_gather_int8(args.model, args.output, pattern=args.pattern or DEFAULT_MOE_PATTERN, check=args.check)
+    data = {
+        "output": str(result.output),
+        "external_data": str(result.external_data),
+        "tensors_quantized": result.tensors_quantized,
+        "gather_consumers": result.gather_consumers,
+        "original_target_bytes": result.original_target_bytes,
+        "quantized_target_bytes": result.quantized_target_bytes,
+        "output_bytes": result.output_bytes,
+        "compression_ratio": result.compression_ratio,
+        "checked": bool(args.check),
+    }
+    text = (f"output: {result.output}\nexternal data: {result.external_data}\n"
+            f"quantized tensors: {result.tensors_quantized} ({result.gather_consumers} Gather consumers)\n"
+            f"target weights: {result.original_target_bytes / 2**20:.1f} MiB -> {result.quantized_target_bytes / 2**20:.1f} MiB "
+            f"({result.compression_ratio:.2f}x)\n"
+            f"output total: {result.output_bytes / 2**20:.1f} MiB" + ("\nONNX Runtime load check: passed" if args.check else ""))
+    _print(data, args, text)
+    return EXIT_OK
+
+
+def cmd_quantize_weights(args) -> int:
+    from ..optimization.weight_quant import quantize_matmul_weights
+    result = quantize_matmul_weights(args.model, args.output, bits=args.bits, block_size=args.block_size,
+                                     symmetric=not args.asymmetric, check=args.check)
+    data = {
+        "output": str(result.output),
+        "input_bytes": result.input_bytes,
+        "output_bytes": result.output_bytes,
+        "compression_ratio": result.compression_ratio,
+        "bits": result.bits,
+        "block_size": result.block_size,
+        "symmetric": result.symmetric,
+        "checked": bool(args.check),
+    }
+    text = (f"output: {result.output}\n"
+            f"size: {result.input_bytes / 2**20:.1f} MiB -> {result.output_bytes / 2**20:.1f} MiB "
+            f"({result.compression_ratio:.2f}x)\n"
+            f"method: MatMulNBits int{result.bits}, block {result.block_size}, "
+            f"{'symmetric' if result.symmetric else 'asymmetric'}" + ("\nONNX Runtime load check: passed" if args.check else ""))
+    _print(data, args, text)
+    return EXIT_OK
+
+
 def cmd_optimize(args) -> int:
     from ..core import pipeline, steps
     from ..core.reports import render_text
@@ -428,7 +492,8 @@ def cmd_exporters(args) -> int:
 
 
 COMMANDS = {"inspect": cmd_inspect, "analyze": cmd_analyze, "convert": cmd_convert, "archive": cmd_archive, "publish": cmd_publish,
-            "optimize": cmd_optimize, "validate": cmd_validate, "benchmark": cmd_benchmark, "providers": cmd_providers,
+            "quantize-moe": cmd_quantize_moe, "quantize-weights": cmd_quantize_weights, "optimize": cmd_optimize,
+            "validate": cmd_validate, "benchmark": cmd_benchmark, "providers": cmd_providers,
             "adapters": cmd_adapters, "exporters": cmd_exporters}
 
 

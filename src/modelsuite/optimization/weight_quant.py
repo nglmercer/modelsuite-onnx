@@ -1,0 +1,95 @@
+"""ONNX Runtime MatMulNBits weight-only quantization."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..core.errors import ModelSuiteError
+
+
+@dataclass
+class WeightQuantizationResult:
+    output: Path
+    input_bytes: int
+    output_bytes: int
+    bits: int
+    block_size: int
+    symmetric: bool
+
+    @property
+    def compression_ratio(self) -> float:
+        return self.input_bytes / max(self.output_bytes, 1)
+
+
+def _tree_bytes(path: Path) -> int:
+    """Size of an ONNX file plus external data files referenced by its initializers."""
+    total = path.stat().st_size
+    try:
+        import onnx
+        model = onnx.load(str(path), load_external_data=False)
+    except Exception:
+        return total + sum(p.stat().st_size for p in path.parent.glob(path.name + ".*") if p.is_file())
+    locations = set()
+    for init in model.graph.initializer:
+        if init.data_location != onnx.TensorProto.EXTERNAL:
+            continue
+        for entry in init.external_data:
+            if entry.key == "location" and entry.value:
+                locations.add(entry.value)
+    for location in locations:
+        candidate = (path.parent / location).resolve()
+        try:
+            candidate.relative_to(path.parent.resolve())
+        except ValueError:
+            continue
+        if candidate.is_file():
+            total += candidate.stat().st_size
+    return total
+
+
+def quantize_matmul_weights(
+    source: str | Path,
+    output: str | Path,
+    *,
+    bits: int = 8,
+    block_size: int = 128,
+    symmetric: bool = True,
+    check: bool = False,
+) -> WeightQuantizationResult:
+    """Quantize static ``MatMul`` weights with ONNX Runtime's MatMulNBits quantizer.
+
+    This is appropriate for conventional dense ONNX graphs. It intentionally does not
+    handle dynamically gathered MoE expert tensors; use ``modelsuite quantize-moe`` for
+    those weights.
+    """
+    if bits not in (4, 8):
+        raise ModelSuiteError("bits must be 4 or 8")
+    if block_size < 16:
+        raise ModelSuiteError("block_size must be at least 16")
+    try:
+        from onnxruntime.quantization.matmul_nbits_quantizer import DefaultWeightOnlyQuantConfig, MatMulNBitsQuantizer
+    except ImportError as exc:
+        raise ModelSuiteError("onnxruntime quantization is not installed (pip install 'modelsuite[onnx]')") from exc
+
+    src, dst = Path(source), Path(output)
+    if not src.is_file():
+        raise ModelSuiteError(f"ONNX model not found: {src}")
+    if dst.suffix != ".onnx":
+        raise ModelSuiteError("output must be an .onnx path")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    input_bytes = _tree_bytes(src)
+    config = DefaultWeightOnlyQuantConfig(block_size=block_size, is_symmetric=symmetric, bits=bits)
+    quantizer = MatMulNBitsQuantizer(str(src), algo_config=config)
+    quantizer.process()
+    quantizer.model.save_model_to_file(str(dst), use_external_data_format=True)
+    output_bytes = _tree_bytes(dst)
+
+    if check:
+        import onnxruntime as ort
+        try:
+            ort.InferenceSession(str(dst), providers=["CPUExecutionProvider"])
+        except Exception as exc:
+            raise ModelSuiteError(f"quantized model failed ONNX Runtime load check: {exc}") from exc
+
+    return WeightQuantizationResult(dst, input_bytes, output_bytes, bits, block_size, symmetric)

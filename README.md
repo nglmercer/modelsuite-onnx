@@ -16,6 +16,8 @@ modelsuite validate out                      # re-check any artifact against its
 modelsuite validate ./my_checkpoint out      # ...or against the live original model (also runs stateful + quality checks)
 modelsuite optimize out --precision fp16     # add variants to an existing artifact
 modelsuite benchmark out --providers cpu,cuda
+modelsuite archive out --stored              # portable out.zip + out.zip.sha256 for download/redistribution
+HF_TOKEN=... modelsuite publish out user/model-onnx   # upload the artifact to Hugging Face (license-gated)
 modelsuite providers                         # which execution providers *actually run* here
 modelsuite adapters ; modelsuite exporters
 ```
@@ -55,6 +57,8 @@ Add `--json` for machine-readable output; every step also writes JSON reports in
 * [`docs/architecture.md`](docs/architecture.md): modules, pipeline, artifact + manifest, validation, providers
 * [`docs/adapters.md`](docs/adapters.md): writing an adapter / exporter, plugin loading, how to test one, gotchas
 * [`docs/reverb.md`](docs/reverb.md): how the original scripts map onto the adapter, regression results
+* [`docs/hy-mt3.md`](docs/hy-mt3.md): validated Hy-MT3-1.8B causal-LM recipe and Hugging Face upload
+* [`docs/unlimited-svg.md`](docs/unlimited-svg.md): why Unlimited-SVG needs a specialised exporter; heavyweight recipe and repackaging path
 * [`docs/limitations.md`](docs/limitations.md): unsupported cases, numerical caveats, what is untested
 
 ### Roadmap

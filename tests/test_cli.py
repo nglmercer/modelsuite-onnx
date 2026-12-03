@@ -73,6 +73,31 @@ def test_convert_validate_benchmark_roundtrip_via_cli(capsys, toy_file, tmp_path
     assert code == EXIT_ERROR and "manifest.json" in err
 
 
+def test_archive_command_excludes_job_state_and_write_checksum(capsys, toy_file, tmp_path):
+    pytest.importorskip("torch")
+    art = tmp_path / "art"
+    code, _, _ = run(capsys, "convert", f"{toy_file}:build", "-o", str(art), "-q")
+    assert code == EXIT_OK
+    zp = tmp_path / "portable.zip"
+    code, out, _ = run(capsys, "archive", str(art), "-o", str(zp), "--stored", "-q")
+    assert code == EXIT_OK and zp.is_file() and (tmp_path / "portable.zip.sha256").is_file()
+    import zipfile
+    with zipfile.ZipFile(zp) as zf:
+        names = zf.namelist()
+    assert any(n.endswith("/manifest.json") for n in names)
+    assert not any("/job/" in n for n in names)
+
+
+def test_convert_can_write_archive_and_publish_requires_a_token(capsys, toy_file, tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    art = tmp_path / "art"
+    code, out, _ = run(capsys, "convert", f"{toy_file}:build", "-o", str(art), "--archive", "--archive-stored", "-q")
+    assert code == EXIT_OK and (tmp_path / "art.zip").is_file() and "archive:" in out
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    code, _, err = run(capsys, "publish", str(art), "example/model-onnx", "-q")
+    assert code == EXIT_ERROR and "HF_TOKEN" in err and "huggingface.co/settings/tokens" in err
+
+
 def test_unavailable_provider_fails_the_benchmark_command(capsys, toy_file, tmp_path):
     pytest.importorskip("torch")
     import onnxruntime as ort

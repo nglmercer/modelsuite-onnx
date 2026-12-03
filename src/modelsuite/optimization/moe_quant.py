@@ -113,10 +113,6 @@ def quantize_moe_gather_int8(
     external_target = (dst.parent / external_name).resolve()
     if external_target in _external_files(src):
         raise ModelSuiteError(f"output external data {external_target} is used by the input model; choose another output name or directory")
-    for stale in (dst, dst.parent / external_name):
-        if stale.exists():
-            stale.unlink()
-
     try:
         metadata_model = onnx.load(str(src), load_external_data=False)
         metadata_model = onnx.shape_inference.infer_shapes(metadata_model)
@@ -215,6 +211,10 @@ def quantize_moe_gather_int8(
             model.graph.initializer.add().CopyFrom(init)
     for init in new_initializers:
         model.graph.initializer.add().CopyFrom(init)
+
+    for stale in (dst, dst.parent / external_name):
+        if stale.exists():
+            stale.unlink()
 
     onnx.save_model(model, str(dst), save_as_external_data=True, all_tensors_to_one_file=True, location=external_name, size_threshold=0)
     external = dst.parent / external_name

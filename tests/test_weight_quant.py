@@ -73,6 +73,6 @@ def test_quantize_weights_errors_when_no_weight_is_quantized(tmp_path):
     src = tmp_path / "gemm.onnx"
     onnx.save(model, src)
 
-    with pytest.raises(ModelSuiteError, match="no MatMul weights"):
+    with pytest.raises(ModelSuiteError, match="no additional MatMul weights"):
         quantize_matmul_weights(src, tmp_path / "gemm-int8.onnx", bits=8)
     assert not (tmp_path / "gemm-int8.onnx").exists()

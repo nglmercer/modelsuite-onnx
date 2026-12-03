@@ -110,14 +110,19 @@ def quantize_matmul_weights(
     external_target = (dst.parent / (dst.name + ".data")).resolve()
     if external_target in _external_files(src):
         raise ModelSuiteError(f"output external data {external_target} is used by the input model; choose another output name or directory")
+    input_bytes = _tree_bytes(src)
+    try:
+        import onnx
+        input_quantized_ops = _count_quantized_ops(onnx.load(str(src), load_external_data=False).graph)
+    except Exception:
+        input_quantized_ops = 0
+    config = DefaultWeightOnlyQuantConfig(block_size=block_size, is_symmetric=symmetric, bits=bits)
+    quantizer = MatMulNBitsQuantizer(str(src), algo_config=config)
+    quantizer.process()
     for stale in (dst, dst.parent / (dst.name + ".data")):
         if stale.exists():
             stale.unlink()
 
-    input_bytes = _tree_bytes(src)
-    config = DefaultWeightOnlyQuantConfig(block_size=block_size, is_symmetric=symmetric, bits=bits)
-    quantizer = MatMulNBitsQuantizer(str(src), algo_config=config)
-    quantizer.process()
     quantizer.model.save_model_to_file(str(dst), use_external_data_format=True)
     try:
         import onnx
@@ -125,11 +130,11 @@ def quantize_matmul_weights(
         quantized_ops = _count_quantized_ops(quantized_model.graph)
     except Exception:
         quantized_ops = 0
-    if quantized_ops == 0:
+    if quantized_ops <= input_quantized_ops:
         for stale in (dst, dst.parent / (dst.name + ".data")):
             if stale.exists():
                 stale.unlink()
-        raise ModelSuiteError("no MatMul weights were quantized; this command does not rewrite Gemm-only graphs")
+        raise ModelSuiteError("no additional MatMul weights were quantized; this command does not rewrite Gemm-only graphs")
     output_bytes = _tree_bytes(dst)
 
     if check:

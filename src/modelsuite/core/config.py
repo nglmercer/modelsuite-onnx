@@ -86,6 +86,12 @@ class BenchmarkConfig(Strict):
     seed: int = 0
 
 
+class PackageConfig(Strict):
+    archive: bool = False                  # also write <artifact>.zip and <artifact>.zip.sha256
+    archive_compression: Literal["deflated", "stored"] = "deflated"
+    archive_compresslevel: int = Field(default=1, ge=0, le=9)
+
+
 class JobConfig(Strict):
     """Everything needed to reproduce a conversion."""
     model: str
@@ -99,6 +105,7 @@ class JobConfig(Strict):
     optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
     validation: ValidationConfig = Field(default_factory=ValidationConfig)
     benchmark: BenchmarkConfig = Field(default_factory=BenchmarkConfig)
+    package: PackageConfig = Field(default_factory=PackageConfig)
     #: pipeline steps to run; default is the full pipeline
     steps: list[str] | None = None
     seed: int = 0
@@ -110,7 +117,7 @@ class JobConfig(Strict):
             raise ValueError("model must not be empty")
         return v
 
-    def fingerprint(self, exclude: tuple[str, ...] = ("output", "steps", "offline")) -> str:
+    def fingerprint(self, exclude: tuple[str, ...] = ("output", "steps", "offline", "package")) -> str:
         """Stable hash of everything that affects the produced bytes (used to invalidate resumed jobs)."""
         data = self.model_dump(mode="json", exclude=set(exclude))
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]

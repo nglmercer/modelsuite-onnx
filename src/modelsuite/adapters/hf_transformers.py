@@ -29,7 +29,7 @@ from ..core.types import (CompatibilityReport, ComponentInfo, Detection, Issue, 
 from .base import Adapter, AdapterOptions, memory_estimate
 
 #: model_type values whose decoder keeps one uniform (layers, batch, kv_heads, seq, head_dim) KV cache
-UNIFORM_KV_MODEL_TYPES = {"llama", "mistral", "qwen2", "qwen3", "phi3", "gemma", "olmo", "olmo2", "granite", "smollm3"}
+UNIFORM_KV_MODEL_TYPES = {"llama", "mistral", "qwen2", "qwen3", "phi3", "gemma", "olmo", "olmo2", "granite", "smollm3", "hunyuan_v1_dense"}
 
 _TASKS = [("ForCausalLM", "text-generation"), ("LMHeadModel", "text-generation"), ("ForMaskedLM", "fill-mask"),
           ("ForSequenceClassification", "text-classification"), ("ForTokenClassification", "token-classification"),
@@ -160,8 +160,12 @@ class HFTransformersAdapter(Adapter):
                 add(Severity.error, "unknown-model-type", f"model_type '{cfg['model_type']}' is unknown to the installed transformers "
                     f"({deps.dist_version('transformers')}).", "Upgrade transformers or write an adapter.")
                 support = Support.unsupported
-            if arch and _arch_class(arch) is None and not cfg.get("auto_map"):
-                add(Severity.error, "unknown-architecture", f"Class '{arch}' does not exist in the installed transformers.")
+            if arch and _arch_class(arch) is None:
+                if cfg.get("auto_map"):
+                    add(Severity.error, "custom-architecture", f"Class '{arch}' is provided by repository code (auto_map), not by the installed transformers; "
+                        "the generic adapter cannot instantiate or verify it.", "Write a custom adapter/exporter for this architecture after reviewing the remote code.")
+                else:
+                    add(Severity.error, "unknown-architecture", f"Class '{arch}' does not exist in the installed transformers.")
                 support = Support.unsupported
         else:
             add(Severity.warning, "no-transformers", "transformers is not installed; analysis is based on config.json only.",
@@ -171,6 +175,10 @@ class HFTransformersAdapter(Adapter):
             q = cfg["quantization_config"].get("quant_method", "unknown")
             add(Severity.error, "quantized-checkpoint", f"Checkpoint is already quantized ({q}); torch exporters cannot export packed weights.",
                 "Convert from the original full-precision checkpoint, then quantize with `modelsuite optimize`.")
+            support = Support.unsupported
+        if isinstance(cfg.get("vision_config"), dict) and (isinstance(cfg.get("language_config"), dict) or cfg.get("projector_config")):
+            add(Severity.error, "multimodal-architecture", "This is a vision-language checkpoint with separate vision/projector/language parts; "
+                "a text-only causal-LM export would drop or wrongly bake the image path.", "Use a custom component-wise adapter that exports the vision encoder and language decoder separately.")
             support = Support.unsupported
         if task in ("seq2seq", "seq2seq-audio", "multiple-choice") or cfg.get("is_encoder_decoder"):
             add(Severity.warning, "unsupported-generic-task", f"Task '{task}' (encoder-decoder / multiple-choice) has no verified generic path.",
@@ -252,7 +260,8 @@ class HFTransformersAdapter(Adapter):
     def _assets(self, source: ModelSource) -> list[AssetSpec]:
         names = {"config.json": "config", "generation_config.json": "config", "tokenizer.json": "tokenizer", "tokenizer_config.json": "tokenizer",
                  "special_tokens_map.json": "tokenizer", "vocab.json": "tokenizer", "merges.txt": "tokenizer", "vocab.txt": "tokenizer",
-                 "tokenizer.model": "tokenizer", "preprocessor_config.json": "preprocessor", "added_tokens.json": "tokenizer"}
+                 "tokenizer.model": "tokenizer", "preprocessor_config.json": "preprocessor", "added_tokens.json": "tokenizer",
+                 "chat_template.jinja": "tokenizer"}
         out = []
         for f in source.files():
             if f.name in names and f.parent == source.root:

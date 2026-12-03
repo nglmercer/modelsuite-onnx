@@ -1,0 +1,37 @@
+# Validated fp32 export plus an fp16-weights deployment variant for tencent/Hy-MT3-1.8B.
+# Run from the repository root:
+#   modelsuite convert tencent/Hy-MT3-1.8B --config recipes/hy-mt3-1.8b.yaml -o artifacts/Hy-MT3-1.8B-onnx
+model: tencent/Hy-MT3-1.8B
+revision: 3e6f986e50bc409f31168973183bf653b236174d
+adapter_options:
+  mode: kv-cache
+  batch: 1
+  seq_len: 8
+  kv_past_len: 3
+  greedy_tokens: 4
+export:
+  format: onnx
+  exporter: auto
+  opset: 18
+  external_data: auto
+  trust_remote_code: false
+  fetch_weights: true
+  golden_max_mb: 32
+  copy_assets: true
+optimization:
+  precision: [fp16-weights]
+  quantization: []
+  graph_optimization: none
+validation:
+  providers: [cpu]
+  check_dynamic_shapes: true
+  check_stateful: true
+  run_quality_checks: true
+benchmark:
+  providers: [cpu]
+  warmup: 1
+  iterations: 3
+  max_seconds: 60
+package:
+  archive: true
+  archive_compression: stored

@@ -68,6 +68,24 @@ def tiny_llama(tmp_path_factory) -> Path:
 
 
 @pytest.fixture(scope="session")
+def tiny_hunyuan(tmp_path_factory) -> Path:
+    need("torch", "transformers", "onnx", "onnxruntime")
+    import torch
+    import transformers
+    if not hasattr(transformers, "HunYuanDenseV1ForCausalLM"):
+        pytest.skip("installed transformers has no HunYuanDenseV1 support (needs transformers>=5.6)")
+    from transformers import HunYuanDenseV1Config, HunYuanDenseV1ForCausalLM
+    torch.manual_seed(0)
+    d = tmp_path_factory.mktemp("hf") / "tiny_hunyuan"
+    HunYuanDenseV1ForCausalLM(HunYuanDenseV1Config(
+        vocab_size=100, hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
+        num_key_value_heads=2, head_dim=8, max_position_embeddings=64, tie_word_embeddings=True)).save_pretrained(d)
+    (d / "chat_template.jinja").write_text("{{ messages[-1]['content'] }}")
+    (d / "README.md").write_text("---\nlicense: apache-2.0\n---\n")
+    return d
+
+
+@pytest.fixture(scope="session")
 def tiny_reverb(tmp_path_factory) -> Path:
     need("torch", "transformers", "reverb_tts", "safetensors", "onnx", "onnxruntime")
     from reverb_fixture import make_tiny_reverb

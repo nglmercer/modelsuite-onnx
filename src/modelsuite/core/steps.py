@@ -704,5 +704,14 @@ def package(ctx: JobContext) -> Path:
     text = render_text(m)
     ctx.artifact.reports_dir.mkdir(parents=True, exist_ok=True)
     (art.reports_dir / "summary.txt").write_text(text)
-    ctx.save_report("summary.json", {"validation": m.validation, "benchmark": m.benchmark, "redistribution": m.redistribution})
+    summary = {"validation": m.validation, "benchmark": m.benchmark, "redistribution": m.redistribution}
+    ctx.save_report("summary.json", summary)
+    if ctx.config.package.archive:
+        from .archive import zip_artifact
+        zp, sha, uncompressed = zip_artifact(art.root, compression=ctx.config.package.archive_compression,
+                                             compresslevel=ctx.config.package.archive_compresslevel)
+        summary["archive"] = {"path": str(zp), "sha256_file": str(sha), "size_bytes": zp.stat().st_size,
+                              "uncompressed_bytes": uncompressed, "compression": ctx.config.package.archive_compression}
+        ctx.save_report("summary.json", summary)       # the zip contains the pre-archive summary; this one is the complete report
+        ctx.say("package", f"archive: {zp} ({zp.stat().st_size / 2**20:.1f} MiB)")
     return art.manifest_path

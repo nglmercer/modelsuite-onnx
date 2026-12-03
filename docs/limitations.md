@@ -11,11 +11,11 @@ metadata; `convert` is what proves it. There is no promise to convert an arbitra
 | Area | Status |
 |---|---|
 | Hugging Face encoder / head models on **text** (feature extraction, sequence/token classification, masked LM, QA) and **images** (classification) | works; tested on tiny BERT-class checkpoints |
-| Decoder-only causal LMs with a **uniform KV cache** (`llama, mistral, qwen2, qwen3, phi3, gemma, olmo, olmo2, granite, smollm3` model types) | works as one prefill+decode graph; tested on a tiny Llama (stateful decode, cache consistency, greedy generation vs `generate()`). **Other families are not verified** |
+| Decoder-only causal LMs with a **uniform KV cache** (`llama, mistral, qwen2, qwen3, phi3, gemma, olmo, olmo2, granite, smollm3, hunyuan_v1_dense` model types) | works as one prefill+decode graph; tested on tiny Llama and Hunyuan-Dense checkpoints (stateful decode, cache consistency, greedy generation vs `generate()`). **Other families are not verified** |
 | Other causal LMs (GPT-2, sliding-window / hybrid layers, MoE) | exported as a **no-KV-cache logits graph** with an explicit warning (`partial`), or via `mode=optimum` |
 | Encoder-decoder (T5/BART/Whisper), multiple choice, audio-input HF models (wav2vec2, CTC) | **reported unsupported** by the generic adapter; route to `mode=optimum` or write an adapter |
 | Checkpoints already quantised (GPTQ/AWQ/bnb) | **rejected**: the torch exporters cannot export packed weights. Convert the full-precision original, then `optimize` |
-| `trust_remote_code` models | rejected unless `export.trust_remote_code=true`; the code is then executed |
+| `trust_remote_code` models | rejected unless `export.trust_remote_code=true`; the code is then executed. Custom architectures that only exist in repository code, and vision-language checkpoints with separate vision/projector/language parts, are rejected by the generic adapter rather than exported incorrectly |
 | Diffusion pipelines, TensorFlow / JAX models, GGUF output | **not implemented** (roadmap phase 7) |
 | ONNX Runtime GenAI | wrapper implemented (`ort-genai` exporter, subprocess); **not exercised here** (`onnxruntime-genai` has no wheel for this environment) |
 | Microsoft Olive | **not integrated** |
@@ -62,9 +62,9 @@ text-to-audio run (the tokenizer, prompt assembly, sampler and speaker encoder a
 
 ## Licenses
 
-The suite never uploads or publishes anything. It records the model license, per-component licenses (e.g. the Reverb codec) and
+The suite records the model license, per-component licenses (e.g. the Reverb codec) and
 dependency licenses, and computes a conservative redistribution verdict (`allowed` / `conditional` / `no` / `unknown`; the most restrictive component wins).
-`unknown` means *do not redistribute the converted files*. License detection is heuristic (model-card front matter, `LICENSE` text signatures) and is not legal advice.
+`unknown` means *do not redistribute the converted files*. License detection is heuristic (model-card front matter, `LICENSE` text signatures) and is not legal advice. `modelsuite publish` refuses ambiguous redistribution verdicts unless the caller explicitly overrides the guard; the upload itself is always a user-invoked action.
 
 ## Not implemented yet (roadmap, see README)
 

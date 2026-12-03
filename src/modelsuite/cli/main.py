@@ -93,6 +93,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-golden", action="store_true", help="do not bundle reference inputs/outputs in the artifact")
     p.add_argument("--force", action="store_true", help="redo everything, even if the output holds a finished job")
     p.add_argument("--seed", type=int)
+    p.add_argument("--archive", action="store_true", help="also write <artifact>.zip and <artifact>.zip.sha256")
+    p.add_argument("--archive-stored", action="store_true", help="store the zip without deflate compression (fast for multi-GB artifacts)")
+
+    p = sub.add_parser("archive", help="write a portable zip of an artifact directory (excludes the resumable job/ directory)")
+    add_common(p)
+    p.add_argument("artifact")
+    p.add_argument("-o", "--output", help="zip path (default: <artifact>.zip beside the artifact)")
+    p.add_argument("--stored", action="store_true", help="store without deflate compression (fast for multi-GB artifacts)")
+    p.add_argument("--compresslevel", type=int, default=1, help="deflate level 0-9 (default 1)")
+
+    p = sub.add_parser("publish", help="upload an artifact to a Hugging Face model repository")
+    add_common(p)
+    p.add_argument("artifact")
+    p.add_argument("repo_id", help="target model repo, e.g. username/model-onnx")
+    p.add_argument("--private", action="store_true")
+    p.add_argument("--token-env", default="HF_TOKEN", help="environment variable holding a Hugging Face write token (default HF_TOKEN)")
+    p.add_argument("--revision", help="target branch/revision")
+    p.add_argument("--commit-message", default="Upload ONNX conversion artifact")
+    p.add_argument("--allow-unverified-license", action="store_true", help="upload even when the manifest cannot prove redistribution is allowed")
 
     p = sub.add_parser("optimize", help="add precision / quantisation / graph-optimised variants to an artifact")
     add_common(p)
@@ -227,14 +246,69 @@ def cmd_convert(args) -> int:
         ov.setdefault("benchmark", {})["iterations"] = args.iterations
     if args.seed is not None:
         ov["seed"] = args.seed
+    if args.archive:
+        ov["package"] = {"archive": True, "archive_compression": "stored" if args.archive_stored else "deflated"}
     cfg = _config_from(args, **ov)
     steps = [s for s in pipeline.STEP_ORDER if not (s == "validate" and args.no_validate) and not (s == "benchmark" and not args.benchmark)]
     cfg = cfg.model_copy(update={"steps": cfg.steps or steps})
     ctx = pipeline.convert(cfg, emit=_quiet if args.quiet else _emit, force={"all"} if args.force else set())
     m = ctx.artifact.read()
+    archive_line = ""
+    if args.archive:
+        from ..core.archive import default_zip_path
+        zp = default_zip_path(ctx.artifact.root)
+        if zp.is_file():
+            archive_line = f"\narchive: {zp}\nsha256: {zp}.sha256"
     _print({"artifact": str(ctx.artifact.root), "manifest": m.model_dump(mode="json")} if args.json else {}, args,
-           render_text(m) + f"\nartifact: {ctx.artifact.root}\nmanifest: {ctx.artifact.manifest_path}")
+           render_text(m) + f"\nartifact: {ctx.artifact.root}\nmanifest: {ctx.artifact.manifest_path}" + archive_line)
     return EXIT_PROBLEM if (m.validation or {}).get("status") == "failed" else EXIT_OK
+
+
+def cmd_archive(args) -> int:
+    from ..core.archive import zip_artifact
+    zp, sha, uncompressed = zip_artifact(args.artifact, args.output,
+                                         compression="stored" if args.stored else "deflated", compresslevel=args.compresslevel)
+    data = {"archive": str(zp), "sha256_file": str(sha), "size_bytes": zp.stat().st_size, "uncompressed_bytes": uncompressed}
+    text = (f"archive: {zp}\nsha256: {sha}\nsize: {zp.stat().st_size / 2**20:.1f} MiB "
+            f"({uncompressed / 2**20:.1f} MiB uncompressed; job/ excluded)")
+    _print(data, args, text)
+    return EXIT_OK
+
+
+def cmd_publish(args) -> int:
+    import os
+    from ..core.manifest import Artifact
+    from ..core.errors import ModelSuiteError
+    m = Artifact(args.artifact).read()
+    red = m.redistribution
+    if red is not None and red.allowed is not True and not args.allow_unverified_license:
+        raise ModelSuiteError(f"redistribution is not proven allowed ({red.status}: {red.reason}); pass --allow-unverified-license only after checking the license")
+    if red is None and not args.allow_unverified_license:
+        raise ModelSuiteError("the manifest has no redistribution verdict; pass --allow-unverified-license only after checking the license")
+    token = os.environ.get(args.token_env)
+    if not token:
+        raise ModelSuiteError(f"no Hugging Face token in ${args.token_env}; create a write token at https://huggingface.co/settings/tokens")
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise ModelSuiteError("huggingface_hub is not installed (pip install 'modelsuite[hf]')") from exc
+    api = HfApi(token=token)
+    try:
+        existing = api.repo_info(args.repo_id, repo_type="model")
+    except Exception as exc:
+        if type(exc).__name__ != "RepositoryNotFoundError":
+            raise
+        existing = None
+    if existing is not None and args.private and not getattr(existing, "private", False):
+        raise ModelSuiteError(f"{args.repo_id} already exists as a public repository; refusing to upload with --private. "
+                              "Make it private on Hugging Face first or choose a new repo id.")
+    api.create_repo(args.repo_id, repo_type="model", private=args.private, exist_ok=True)
+    info = api.upload_folder(repo_id=args.repo_id, folder_path=args.artifact, path_in_repo="", repo_type="model",
+                             revision=args.revision, commit_message=args.commit_message, ignore_patterns=["job/**"])
+    url = f"https://huggingface.co/{args.repo_id}"
+    data = {"repo": url, "commit": getattr(info, "commit_url", None), "revision": args.revision}
+    _print(data, args, f"uploaded: {url}" + (f"\ncommit: {data['commit']}" if data["commit"] else ""))
+    return EXIT_OK
 
 
 def cmd_optimize(args) -> int:
@@ -353,8 +427,9 @@ def cmd_exporters(args) -> int:
     return EXIT_OK
 
 
-COMMANDS = {"inspect": cmd_inspect, "analyze": cmd_analyze, "convert": cmd_convert, "optimize": cmd_optimize, "validate": cmd_validate,
-            "benchmark": cmd_benchmark, "providers": cmd_providers, "adapters": cmd_adapters, "exporters": cmd_exporters}
+COMMANDS = {"inspect": cmd_inspect, "analyze": cmd_analyze, "convert": cmd_convert, "archive": cmd_archive, "publish": cmd_publish,
+            "optimize": cmd_optimize, "validate": cmd_validate, "benchmark": cmd_benchmark, "providers": cmd_providers,
+            "adapters": cmd_adapters, "exporters": cmd_exporters}
 
 
 def main(argv: list[str] | None = None) -> int:

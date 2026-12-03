@@ -57,6 +57,17 @@ def test_llama_exports_one_graph_with_a_kv_cache_and_passes_stateful_and_quality
     assert "prefill-empty-past" in names                    # past length 0 is a distinct code path
 
 
+def test_hunyuan_dense_exports_kv_cache_and_carries_chat_template(tiny_hunyuan, tmp_path, run_convert):
+    run_convert(tiny_hunyuan, tmp_path / "hunyuan")
+    m = Artifact(tmp_path / "hunyuan").read()
+    comp = m.component("model")
+    assert comp.stateful and [t.name for t in comp.signature.inputs] == ["input_ids", "attention_mask", "past_keys", "past_values"]
+    assert m.variants["fp32"].validation["status"] == "passed"
+    q = {x["name"]: x for x in m.variants["fp32"].validation["quality"]}
+    assert q["kv-cache-consistency"]["passed"] and q["greedy-generation"]["passed"]
+    assert any(a.path == "assets/chat_template.jinja" and a.role == "tokenizer" for a in m.assets)
+
+
 def test_greedy_check_fails_when_the_graph_is_wrong(tiny_llama, tmp_path, run_convert):
     import onnx
     from onnx import numpy_helper
@@ -109,6 +120,18 @@ def test_remote_code_can_be_allowed_explicitly(tmp_path):
     d = _fake_model(tmp_path, {"model_type": "bert", "architectures": ["BertModel"], "auto_map": {"AutoModel": "x.Y"}})
     ctx = pipeline.analyze_only(cfg(d, tmp_path / "o", export={"trust_remote_code": True}))
     assert "remote-code" not in {i.code for i in ctx.compat.issues}
+
+
+def test_remote_custom_architecture_and_multimodal_shape_are_not_false_positives(tmp_path):
+    custom = _fake_model(tmp_path, {"model_type": "deepseek_vl_v2", "architectures": ["UnlimitedSVGForCausalLM"],
+                                    "auto_map": {"AutoModelForCausalLM": "modeling_unlimitedsvg.UnlimitedSVGForCausalLM"},
+                                    "vocab_size": 100, "hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2,
+                                    "vision_config": {"model_type": "vision"}, "language_config": {"hidden_size": 32},
+                                    "projector_config": {"model_type": "mlp_projector"}}, "custom-vlm")
+    ctx = pipeline.analyze_only(cfg(custom, tmp_path / "o", export={"trust_remote_code": True}))
+    codes = {i.code for i in ctx.compat.issues}
+    assert {"custom-architecture", "multimodal-architecture"} <= codes
+    assert ctx.compat.support == Support.unsupported
 
 
 def test_non_uniform_kv_models_fall_back_to_a_no_cache_graph_with_a_warning(tmp_path):

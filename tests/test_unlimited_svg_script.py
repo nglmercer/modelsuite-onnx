@@ -67,3 +67,40 @@ def test_decoder_validate_fail_text_is_treated_as_failure(monkeypatch, tmp_path,
     with pytest.raises(SystemExit, match="parity validation failed"):
         script.run_parity_gate(["python", "export_decoder.py"], tmp_path)
     assert "VALIDATE FAIL" in capsys.readouterr().out
+
+
+
+def test_tracked_inventory_cannot_delete_outside_output(tmp_path, monkeypatch):
+    huggingface_hub = pytest.importorskip("huggingface_hub")
+
+    def fake_snapshot(repo_id, revision=None, local_dir=None):
+        Path(local_dir).mkdir(parents=True, exist_ok=True)
+        (Path(local_dir) / "model.onnx").write_text("model")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    out = tmp_path / "out"
+    out.mkdir()
+    (tmp_path / "out.published-files").write_text("../victim.txt\n")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    with pytest.raises(SystemExit, match="invalid tracked artifact path"):
+        script.download_published(argparse.Namespace(output=out, published_revision=None, zip=False))
+    assert victim.read_text() == "keep"
+
+
+def test_zip_mode_rejects_untracked_local_files(tmp_path, monkeypatch):
+    huggingface_hub = pytest.importorskip("huggingface_hub")
+
+    def fake_snapshot(repo_id, revision=None, local_dir=None):
+        Path(local_dir).mkdir(parents=True, exist_ok=True)
+        (Path(local_dir) / "model.onnx").write_text("model")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    out = tmp_path / "out"
+    args = argparse.Namespace(output=out, published_revision=None, zip=False)
+    script.download_published(args)
+    (out / "notes.txt").write_text("local")
+    args.zip = True
+    with pytest.raises(SystemExit, match="not part of the published artifact"):
+        script.download_published(args)
+    assert (out / "notes.txt").is_file()

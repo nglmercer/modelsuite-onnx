@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 EXPORTER_REPO = "https://github.com/wesleymatosdev/unlimited-svg-web.git"
@@ -55,28 +56,16 @@ def install_deps(venv: Path) -> Path:
     return py
 
 
-def hardlink_or_copy(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() and dst.stat().st_size == src.stat().st_size:
-        return
+def download_checkpoint(repo: Path, revision: str) -> Path:
     try:
-        if dst.exists():
-            dst.unlink()
-        os.link(src, dst)
-    except OSError:
-        shutil.copy2(src, dst)
-
-
-def download_weight(repo: Path, revision: str) -> Path:
-    try:
-        from huggingface_hub import hf_hub_download
+        from huggingface_hub import snapshot_download
     except ImportError as exc:
         raise SystemExit("huggingface_hub is required: pip install 'huggingface_hub>=0.36'") from exc
-    src = Path(hf_hub_download(UPSTREAM_MODEL, "model-00001-of-000001.safetensors", revision=revision))
-    dst = repo / "weights" / "hf" / "model-00001-of-000001.safetensors"
-    hardlink_or_copy(src, dst)
-    return dst
-
+    dst = repo / "weights" / "hf"
+    dst.mkdir(parents=True, exist_ok=True)
+    snapshot_download(UPSTREAM_MODEL, revision=revision, local_dir=dst)
+    shutil.rmtree(dst / ".cache", ignore_errors=True)       # hub metadata, not checkpoint content
+    return dst / "model-00001-of-000001.safetensors"
 
 def copy_tree(src: Path, dst: Path) -> None:
     if dst.exists():
@@ -106,13 +95,20 @@ def convert(args: argparse.Namespace) -> Path:
     out = args.output.resolve()
     repo = clone_exporter(work)
     py = install_deps(work / ".venv") if args.install_deps else Path(sys.executable)
-    download_weight(repo, args.revision)
+    download_checkpoint(repo, args.revision)
 
-    enc_cmd = [str(py), "scripts/export_encoder.py", "--mode", "both", "--size", str(args.image_size)]
+    ref_dir = repo / "reference" / f"logo-{args.image_size}-fp32cpu"
+    run([str(py), "scripts/reference.py", "--image", "weights/hf/assets/logo.png", "--size", str(args.image_size),
+         "--device", "cpu", "--dtype", "fp32", "--out", str(ref_dir.relative_to(repo))], cwd=repo)
+
+    enc_cmd = [str(py), "scripts/export_encoder.py", "--mode", "both", "--size", str(args.image_size), "--ref", str(ref_dir)]
     if args.encoder_fp16:
         enc_cmd.append("--fp16")
     run(enc_cmd, cwd=repo)
-    run([str(py), "scripts/export_decoder.py", "--mode", args.decoder_mode, "--cache-slots", str(args.cache_slots)], cwd=repo)
+    if args.decoder_mode in ("validate", "both"):
+        run([str(py), "scripts/export_decoder.py", "--mode", "validate", "--cache-slots", str(args.cache_slots), "--ref", str(ref_dir)], cwd=repo)
+    if args.decoder_mode in ("export", "both"):
+        run([str(py), "scripts/export_decoder.py", "--mode", "export", "--cache-slots", str(args.cache_slots), "--ref", str(ref_dir)], cwd=repo)
 
     out.mkdir(parents=True, exist_ok=True)
     copy_tree(repo / "web" / "models" / "encoder", out / "encoder")
@@ -136,12 +132,17 @@ def download_published(args: argparse.Namespace) -> Path:
     except ImportError as exc:
         raise SystemExit("huggingface_hub is required: pip install 'huggingface_hub>=0.36'") from exc
     out = args.output.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    snapshot_download(PUBLISHED_MODEL, revision=args.published_revision, local_dir=out)
-    shutil.rmtree(out / ".cache", ignore_errors=True)       # hub download metadata, not model content
-    (out / "REPACKAGED.txt").write_text(
-        f"These files were downloaded from https://huggingface.co/{PUBLISHED_MODEL}\n"
-        "They are the published ONNX conversion, not a fresh conversion produced in this run.\n")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as td:
+        stage = Path(td) / "artifact"
+        snapshot_download(PUBLISHED_MODEL, revision=args.published_revision, local_dir=stage)
+        shutil.rmtree(stage / ".cache", ignore_errors=True)       # hub download metadata, not model content
+        (stage / "REPACKAGED.txt").write_text(
+            f"These files were downloaded from https://huggingface.co/{PUBLISHED_MODEL}\n"
+            "They are the published ONNX conversion, not a fresh conversion produced in this run.\n")
+        if out.exists():
+            shutil.rmtree(out)
+        shutil.move(str(stage), out)
     return out
 
 
@@ -162,7 +163,7 @@ def main() -> int:
     ap.add_argument("--stored", action="store_true", help="store zip entries without deflate compression (recommended for multi-GB ONNX)")
     args = ap.parse_args()
 
-    if not args.download_published and not args.skip_memory_check and args.decoder_mode in ("export", "both"):
+    if not args.download_published and not args.skip_memory_check:
         try:
             import psutil
             avail = psutil.virtual_memory().total / 2**30

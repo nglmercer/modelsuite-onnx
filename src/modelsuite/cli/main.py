@@ -293,6 +293,15 @@ def cmd_publish(args) -> int:
     except ImportError as exc:
         raise ModelSuiteError("huggingface_hub is not installed (pip install 'modelsuite[hf]')") from exc
     api = HfApi(token=token)
+    try:
+        existing = api.repo_info(args.repo_id, repo_type="model")
+    except Exception as exc:
+        if type(exc).__name__ != "RepositoryNotFoundError":
+            raise
+        existing = None
+    if existing is not None and args.private and not getattr(existing, "private", False):
+        raise ModelSuiteError(f"{args.repo_id} already exists as a public repository; refusing to upload with --private. "
+                              "Make it private on Hugging Face first or choose a new repo id.")
     api.create_repo(args.repo_id, repo_type="model", private=args.private, exist_ok=True)
     info = api.upload_folder(repo_id=args.repo_id, folder_path=args.artifact, path_in_repo="", repo_type="model",
                              revision=args.revision, commit_message=args.commit_message, ignore_patterns=["job/**"])

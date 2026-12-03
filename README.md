@@ -16,6 +16,8 @@ modelsuite validate out                      # re-check any artifact against its
 modelsuite validate ./my_checkpoint out      # ...or against the live original model (also runs stateful + quality checks)
 modelsuite optimize out --precision fp16     # add variants to an existing artifact
 modelsuite benchmark out --providers cpu,cuda
+modelsuite quantize-weights encoder.onnx -o encoder-int8.onnx --bits 8 --check   # dense MatMul weights
+modelsuite quantize-moe decoder.onnx -o decoder-int8.onnx --check                # Gather-selected MoE experts
 modelsuite archive out --stored              # portable out.zip + out.zip.sha256 for download/redistribution
 HF_TOKEN=... modelsuite publish out user/model-onnx   # upload the artifact to Hugging Face (license-gated)
 modelsuite providers                         # which execution providers *actually run* here

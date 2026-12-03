@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..core.errors import ModelSuiteError
+from .atomic import publish_onnx_pair
 
 
 @dataclass
@@ -122,7 +123,7 @@ def quantize_matmul_weights(
     config = DefaultWeightOnlyQuantConfig(block_size=block_size, is_symmetric=symmetric, bits=bits)
     quantizer = MatMulNBitsQuantizer(str(src), algo_config=config)
     quantizer.process()
-    tmpdir = Path(tempfile.mkdtemp(prefix=dst.name + ".tmp-", dir=dst.parent))
+    tmpdir = Path(tempfile.mkdtemp(prefix=".msq-", dir=dst.parent))
     tmp = tmpdir / dst.name
     tmp_data = tmpdir / (dst.name + ".data")
     try:
@@ -143,12 +144,7 @@ def quantize_matmul_weights(
             except Exception as exc:
                 raise ModelSuiteError(f"quantized model failed ONNX Runtime load check: {exc}") from exc
 
-        for stale in (dst, dst.parent / (dst.name + ".data")):
-            if stale.exists():
-                stale.unlink()
-        os.replace(tmp, dst)
-        if tmp_data.exists():
-            os.replace(tmp_data, dst.parent / (dst.name + ".data"))
+        publish_onnx_pair(tmp, tmp_data, dst, dst.parent / (dst.name + ".data"))
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     output_bytes = _tree_bytes(dst)

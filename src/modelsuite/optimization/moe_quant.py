@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from ..core.errors import ModelSuiteError
+from .atomic import publish_onnx_pair
 
 DEFAULT_MOE_PATTERN = r"^layers\.\d+\.moe\.w(?:13|2)$"
 
@@ -215,7 +216,7 @@ def quantize_moe_gather_int8(
     for init in new_initializers:
         model.graph.initializer.add().CopyFrom(init)
 
-    tmpdir = Path(tempfile.mkdtemp(prefix=dst.name + ".tmp-", dir=dst.parent))
+    tmpdir = Path(tempfile.mkdtemp(prefix=".msq-", dir=dst.parent))
     tmp = tmpdir / dst.name
     tmp_data = tmpdir / external_name
     try:
@@ -231,12 +232,7 @@ def quantize_moe_gather_int8(
             except Exception as exc:
                 raise ModelSuiteError(f"quantized model failed ONNX Runtime load check: {exc}") from exc
 
-        for stale in (dst, dst.parent / external_name):
-            if stale.exists():
-                stale.unlink()
-        os.replace(tmp, dst)
-        if tmp_data.exists():
-            os.replace(tmp_data, dst.parent / external_name)
+        publish_onnx_pair(tmp, tmp_data, dst, dst.parent / external_name)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

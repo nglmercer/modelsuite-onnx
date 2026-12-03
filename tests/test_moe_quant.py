@@ -79,3 +79,12 @@ def test_quantize_moe_cli_json(tmp_path, capsys):
     assert code == EXIT_OK
     assert data["checked"] is True and data["tensors_quantized"] == 1
     assert data["quantized_target_bytes"] < data["original_target_bytes"]
+
+
+def test_moe_quantize_supports_long_output_names(tmp_path):
+    pytest.importorskip("onnxruntime")
+    src = tmp_path / "moe.onnx"
+    _tiny_moe_model(src)
+    dst = tmp_path / (("x" * 245) + ".onnx")
+    quantize_moe_gather_int8(src, dst, check=True)
+    assert dst.is_file() and (tmp_path / (dst.name + ".data")).is_file()

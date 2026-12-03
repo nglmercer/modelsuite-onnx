@@ -102,7 +102,7 @@ Licenses: upstream model/code is MIT (see `LICENSE-upstream`); the exporter is M
 
 
 def convert(args: argparse.Namespace) -> Path:
-    if args.image_size == 2048 and args.decoder_mode in ("validate", "both"):
+    if args.image_size == 2048 and args.decoder_mode == "both":
         raise SystemExit("the pinned decoder validator uses a fixed 512-slot cache, too small for the 1060-token 2048 px prompt; "
                          "use --image-size 1024 for a validated conversion or --decoder-mode export for an unvalidated 2048 px export")
     work = args.workdir.resolve()
@@ -119,7 +119,7 @@ def convert(args: argparse.Namespace) -> Path:
     if args.encoder_fp16:
         enc_cmd.append("--fp16")
     run(enc_cmd, cwd=repo)
-    if args.decoder_mode in ("validate", "both"):
+    if args.decoder_mode == "both":
         run_parity_gate([str(py), "scripts/export_decoder.py", "--mode", "validate", "--cache-slots", str(args.cache_slots), "--ref", str(ref_dir)], cwd=repo)
     if args.decoder_mode in ("export", "both"):
         run([str(py), "scripts/export_decoder.py", "--mode", "export", "--cache-slots", str(args.cache_slots), "--ref", str(ref_dir)], cwd=repo)
@@ -187,7 +187,7 @@ def main() -> int:
     ap.add_argument("--revision", default=UPSTREAM_REVISION, help="upstream baidu/Unlimited-SVG revision")
     ap.add_argument("--image-size", type=int, choices=[1024, 2048], default=1024, help="encoder input resolution")
     ap.add_argument("--cache-slots", type=int, default=32768, help="fixed decoder KV cache slots")
-    ap.add_argument("--decoder-mode", choices=["validate", "export", "both"], default="both")
+    ap.add_argument("--decoder-mode", choices=["export", "both"], default="both")
     ap.add_argument("--encoder-fp16", action="store_true", help="also emit/validate an fp16 encoder copy")
     ap.add_argument("--install-deps", action="store_true", help="create an isolated venv in workdir and install the exporter dependencies")
     ap.add_argument("--download-published", action="store_true", help="re-package the existing published ONNX artifact instead of converting")

@@ -42,6 +42,23 @@ def _dtype_name(dtype: int) -> str:
         return str(dtype)
 
 
+def _external_files(model_path: Path) -> set[Path]:
+    import onnx
+    try:
+        model = onnx.load(str(model_path), load_external_data=False)
+    except Exception:
+        return set()
+    out = set()
+    for init in model.graph.initializer:
+        if init.data_location != onnx.TensorProto.EXTERNAL:
+            continue
+        for entry in init.external_data:
+            if entry.key == "location" and entry.value:
+                candidate = (model_path.parent / entry.value).resolve()
+                out.add(candidate)
+    return out
+
+
 def _tensor_rank(model, name: str) -> int | None:
     import onnx
 
@@ -92,7 +109,11 @@ def quantize_moe_gather_int8(
     if src.resolve() == dst.resolve():
         raise ModelSuiteError("output must differ from input; refusing to overwrite the source model")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    for stale in (dst, dst.parent / (dst.name + ".data")):
+    external_name = dst.name + ".data"
+    external_target = (dst.parent / external_name).resolve()
+    if external_target in _external_files(src):
+        raise ModelSuiteError(f"output external data {external_target} is used by the input model; choose another output name or directory")
+    for stale in (dst, dst.parent / external_name):
         if stale.exists():
             stale.unlink()
 
@@ -166,7 +187,9 @@ def quantize_moe_gather_int8(
                 indices_rank = _tensor_rank(model, node.input[1])
             # Gathering axis 0 removes the expert dimension. Unlimited-SVG uses rank-1 indices,
             # yielding [selection, channel, input]; scalar indices yield [channel, input].
-            output_rank = 2 + (indices_rank if indices_rank is not None else 1)
+            if indices_rank is None:
+                raise ModelSuiteError(f"{init.name}: cannot infer the rank of Gather indices {node.input[1]!r}; annotate intermediate shapes or simplify the graph")
+            output_rank = 2 + indices_rank
             channel_axis = output_rank - 2
             node.output[0] = gathered_q
             stem = "/modelsuite_moe_int8/" + init.name.replace(".", "_") + "/" + node.name.strip("/").replace("/", "_")
@@ -193,7 +216,6 @@ def quantize_moe_gather_int8(
     for init in new_initializers:
         model.graph.initializer.add().CopyFrom(init)
 
-    external_name = dst.name + ".data"
     onnx.save_model(model, str(dst), save_as_external_data=True, all_tensors_to_one_file=True, location=external_name, size_threshold=0)
     external = dst.parent / external_name
     output_bytes = dst.stat().st_size + (external.stat().st_size if external.exists() else 0)

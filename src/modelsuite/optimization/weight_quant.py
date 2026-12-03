@@ -47,6 +47,34 @@ def _tree_bytes(path: Path) -> int:
     return total
 
 
+def _external_files(model_path: Path) -> set[Path]:
+    import onnx
+    try:
+        model = onnx.load(str(model_path), load_external_data=False)
+    except Exception:
+        return set()
+    out = set()
+    for init in model.graph.initializer:
+        if init.data_location != onnx.TensorProto.EXTERNAL:
+            continue
+        for entry in init.external_data:
+            if entry.key == "location" and entry.value:
+                out.add((model_path.parent / entry.value).resolve())
+    return out
+
+
+def _count_quantized_ops(graph) -> int:
+    import onnx
+    total = sum(n.op_type in {"MatMulNBits", "GatherBlockQuantized"} for n in graph.node)
+    for node in graph.node:
+        for attr in node.attribute:
+            if attr.type == onnx.AttributeProto.GRAPH:
+                total += _count_quantized_ops(attr.g)
+            elif attr.type == onnx.AttributeProto.GRAPHS:
+                total += sum(_count_quantized_ops(g) for g in attr.graphs)
+    return total
+
+
 def quantize_matmul_weights(
     source: str | Path,
     output: str | Path,
@@ -79,6 +107,9 @@ def quantize_matmul_weights(
     if src.resolve() == dst.resolve():
         raise ModelSuiteError("output must differ from input; refusing to overwrite the source model")
     dst.parent.mkdir(parents=True, exist_ok=True)
+    external_target = (dst.parent / (dst.name + ".data")).resolve()
+    if external_target in _external_files(src):
+        raise ModelSuiteError(f"output external data {external_target} is used by the input model; choose another output name or directory")
     for stale in (dst, dst.parent / (dst.name + ".data")):
         if stale.exists():
             stale.unlink()
@@ -91,7 +122,7 @@ def quantize_matmul_weights(
     try:
         import onnx
         quantized_model = onnx.load(str(dst), load_external_data=False)
-        quantized_ops = sum(n.op_type in {"MatMulNBits", "GatherBlockQuantized"} for n in quantized_model.graph.node)
+        quantized_ops = _count_quantized_ops(quantized_model.graph)
     except Exception:
         quantized_ops = 0
     if quantized_ops == 0:

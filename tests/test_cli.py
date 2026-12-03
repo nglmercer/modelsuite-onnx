@@ -107,3 +107,28 @@ def test_unavailable_provider_fails_the_benchmark_command(capsys, toy_file, tmp_
     run(capsys, "convert", f"{toy_file}:build", "-o", str(art), "-q")
     code, out, _ = run(capsys, "benchmark", str(art), "--providers", "cuda", "--iterations", "2", "--no-isolate", "-q")
     assert code == EXIT_PROBLEM and "ERROR" in out and "not available" in out          # reported, with a non-zero exit; never measured on CPU
+
+
+def test_publish_private_refuses_an_existing_public_repo(capsys, toy_file, tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    pytest.importorskip("huggingface_hub")
+    import huggingface_hub
+
+    art = tmp_path / "art"
+    code, _, _ = run(capsys, "convert", f"{toy_file}:build", "-o", str(art), "-q")
+    assert code == EXIT_OK
+
+    class RepoInfo:
+        private = False
+
+    class Api:
+        def __init__(self, token=None):
+            pass
+
+        def repo_info(self, repo_id, repo_type=None):
+            return RepoInfo()
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setenv("HF_TOKEN", "dummy")
+    code, _, err = run(capsys, "publish", str(art), "example/model-onnx", "--private", "--allow-unverified-license", "-q")
+    assert code == EXIT_ERROR and "already exists as a public repository" in err

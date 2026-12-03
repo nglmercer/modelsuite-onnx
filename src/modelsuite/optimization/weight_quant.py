@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -120,11 +122,9 @@ def quantize_matmul_weights(
     config = DefaultWeightOnlyQuantConfig(block_size=block_size, is_symmetric=symmetric, bits=bits)
     quantizer = MatMulNBitsQuantizer(str(src), algo_config=config)
     quantizer.process()
-    tmp = dst.with_name(dst.name + f".tmp-{os.getpid()}.onnx")
-    tmp_data = tmp.parent / (tmp.name + ".data")
-    for stale in (tmp, tmp_data):
-        if stale.exists():
-            stale.unlink()
+    tmpdir = Path(tempfile.mkdtemp(prefix=dst.name + ".tmp-", dir=dst.parent))
+    tmp = tmpdir / dst.name
+    tmp_data = tmpdir / (dst.name + ".data")
     try:
         quantizer.model.save_model_to_file(str(tmp), use_external_data_format=True)
         try:
@@ -150,9 +150,7 @@ def quantize_matmul_weights(
         if tmp_data.exists():
             os.replace(tmp_data, dst.parent / (dst.name + ".data"))
     finally:
-        for stale in (tmp, tmp_data):
-            if stale.exists():
-                stale.unlink()
+        shutil.rmtree(tmpdir, ignore_errors=True)
     output_bytes = _tree_bytes(dst)
 
     return WeightQuantizationResult(dst, input_bytes, output_bytes, bits, block_size, symmetric)

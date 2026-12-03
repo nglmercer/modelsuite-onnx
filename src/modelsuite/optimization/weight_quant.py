@@ -76,13 +76,29 @@ def quantize_matmul_weights(
         raise ModelSuiteError(f"ONNX model not found: {src}")
     if dst.suffix != ".onnx":
         raise ModelSuiteError("output must be an .onnx path")
+    if src.resolve() == dst.resolve():
+        raise ModelSuiteError("output must differ from input; refusing to overwrite the source model")
     dst.parent.mkdir(parents=True, exist_ok=True)
+    for stale in (dst, dst.parent / (dst.name + ".data")):
+        if stale.exists():
+            stale.unlink()
 
     input_bytes = _tree_bytes(src)
     config = DefaultWeightOnlyQuantConfig(block_size=block_size, is_symmetric=symmetric, bits=bits)
     quantizer = MatMulNBitsQuantizer(str(src), algo_config=config)
     quantizer.process()
     quantizer.model.save_model_to_file(str(dst), use_external_data_format=True)
+    try:
+        import onnx
+        quantized_model = onnx.load(str(dst), load_external_data=False)
+        quantized_ops = sum(n.op_type in {"MatMulNBits", "GatherBlockQuantized"} for n in quantized_model.graph.node)
+    except Exception:
+        quantized_ops = 0
+    if quantized_ops == 0:
+        for stale in (dst, dst.parent / (dst.name + ".data")):
+            if stale.exists():
+                stale.unlink()
+        raise ModelSuiteError("no MatMul weights were quantized; this command does not rewrite Gemm-only graphs")
     output_bytes = _tree_bytes(dst)
 
     if check:

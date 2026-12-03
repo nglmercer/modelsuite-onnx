@@ -71,6 +71,8 @@ Runtime load check, so a 16 GiB machine is close but sufficient; omit `--check` 
 
 INT4 is exposed through `quantize-weights --bits 4` for dense graphs, but the MoE decoder command intentionally supports
 only int8: experiments with int4 expert weights fit in memory yet caused large logit error and changed predicted tokens.
+`quantize-weights` targets `MatMul` weights and now fails explicitly if a graph is Gemm-only instead of pretending that
+an unquantized copy is a successful quantization.
 
 ## Upload
 

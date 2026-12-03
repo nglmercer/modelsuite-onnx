@@ -89,13 +89,25 @@ def quantize_moe_gather_int8(
         raise ModelSuiteError(f"ONNX model not found: {src}")
     if dst.suffix != ".onnx":
         raise ModelSuiteError("output must be an .onnx path")
+    if src.resolve() == dst.resolve():
+        raise ModelSuiteError("output must differ from input; refusing to overwrite the source model")
     dst.parent.mkdir(parents=True, exist_ok=True)
+    for stale in (dst, dst.parent / (dst.name + ".data")):
+        if stale.exists():
+            stale.unlink()
 
-    model = onnx.load(str(src))
     try:
-        model = onnx.shape_inference.infer_shapes(model)
+        metadata_model = onnx.load(str(src), load_external_data=False)
+        metadata_model = onnx.shape_inference.infer_shapes(metadata_model)
     except Exception:
-        pass
+        metadata_model = onnx.load(str(src), load_external_data=False)
+    ranks = {}
+    for infos in (metadata_model.graph.input, metadata_model.graph.value_info, metadata_model.graph.output):
+        for info in infos:
+            if info.type.HasField("tensor_type"):
+                ranks[info.name] = len(info.type.tensor_type.shape.dim)
+    del metadata_model
+    model = onnx.load(str(src))
     regex = re.compile(pattern)
     targets = [init for init in model.graph.initializer if regex.match(init.name)]
     if not targets:
@@ -134,22 +146,24 @@ def quantize_moe_gather_int8(
         ])
 
         consumers = []
-        for node in model.graph.node:
+        for node_index, node in enumerate(model.graph.node):
             if init.name in node.input:
                 if node.op_type != "Gather" or _attribute_int(node, "axis", 0) != 0:
                     raise ModelSuiteError(f"{init.name}: expected only axis-0 Gather consumers, got {node.op_type} {node.name}")
-                consumers.append(node)
+                consumers.append((node_index, node))
                 for pos, value in enumerate(node.input):
                     if value == init.name:
                         node.input[pos] = qname
         if not consumers:
             raise ModelSuiteError(f"{init.name}: matched initializer has no Gather consumer")
 
-        for node in consumers:
+        for node_index, node in consumers:
             original_output = node.output[0]
             gathered_q = original_output + "_moe_gathered_i8"
             dequantized32 = original_output + "_moe_dequantized_f32"
-            indices_rank = _tensor_rank(model, node.input[1])
+            indices_rank = ranks.get(node.input[1])
+            if indices_rank is None:
+                indices_rank = _tensor_rank(model, node.input[1])
             # Gathering axis 0 removes the expert dimension. Unlimited-SVG uses rank-1 indices,
             # yielding [selection, channel, input]; scalar indices yield [channel, input].
             output_rank = 2 + (indices_rank if indices_rank is not None else 1)
@@ -157,7 +171,7 @@ def quantize_moe_gather_int8(
             node.output[0] = gathered_q
             stem = "/modelsuite_moe_int8/" + init.name.replace(".", "_") + "/" + node.name.strip("/").replace("/", "_")
             cast_type = onnx.TensorProto.FLOAT16 if original_dtype == onnx.TensorProto.FLOAT16 else onnx.TensorProto.FLOAT
-            aux_nodes[id(node)] = [
+            aux_nodes[node_index] = [
                 helper.make_node("DequantizeLinear", [gathered_q, sname, zname], [dequantized32], name=stem + "/DequantizeLinear", axis=channel_axis),
                 helper.make_node("Cast", [dequantized32], [original_output], name=stem + "/Cast", to=cast_type),
             ]
@@ -166,9 +180,9 @@ def quantize_moe_gather_int8(
 
     nodes = list(model.graph.node)
     del model.graph.node[:]
-    for node in nodes:
+    for node_index, node in enumerate(nodes):
         model.graph.node.add().CopyFrom(node)
-        for aux in aux_nodes.get(id(node), []):
+        for aux in aux_nodes.get(node_index, []):
             model.graph.node.add().CopyFrom(aux)
 
     initializers = list(model.graph.initializer)

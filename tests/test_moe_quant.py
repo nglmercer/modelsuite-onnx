@@ -62,6 +62,10 @@ def test_moe_gather_int8_quantizes_after_gather_and_preserves_output(tmp_path):
     rel = np.sqrt(np.mean((got - expected) ** 2) / np.mean(expected**2))
     assert got.shape == expected.shape and rel < 0.02
 
+    first_size = (tmp_path / "moe-int8.onnx.data").stat().st_size
+    quantize_moe_gather_int8(src, dst, check=True)
+    assert (tmp_path / "moe-int8.onnx.data").stat().st_size == first_size
+
 
 def test_quantize_moe_cli_json(tmp_path, capsys):
     pytest.importorskip("onnxruntime")

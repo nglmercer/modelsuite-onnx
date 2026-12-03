@@ -53,3 +53,26 @@ def test_quantize_weights_cli_json(tmp_path, capsys):
     data = json.loads(capsys.readouterr().out)
     assert code == EXIT_OK and data["checked"] is True and data["bits"] == 8
     assert data["output_bytes"] < data["input_bytes"]
+
+
+def test_quantize_weights_errors_when_no_weight_is_quantized(tmp_path):
+    pytest.importorskip("onnxruntime")
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+    from modelsuite.core.errors import ModelSuiteError
+    from modelsuite.optimization.weight_quant import quantize_matmul_weights
+
+    weights = np.ones((128, 128), dtype=np.float32)
+    node = helper.make_node("Gemm", ["x", "w"], ["y"], alpha=1.0, beta=0.0)
+    graph = helper.make_graph(
+        [node], "gemm", [helper.make_tensor_value_info("x", TensorProto.FLOAT, [None, 128])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None, 128])], [numpy_helper.from_array(weights, "w")]
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    model.ir_version = 8
+    src = tmp_path / "gemm.onnx"
+    onnx.save(model, src)
+
+    with pytest.raises(ModelSuiteError, match="no MatMul weights"):
+        quantize_matmul_weights(src, tmp_path / "gemm-int8.onnx", bits=8)
+    assert not (tmp_path / "gemm-int8.onnx").exists()

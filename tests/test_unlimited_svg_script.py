@@ -9,44 +9,33 @@ script = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(script)
 
 
-def test_download_publish_replaces_only_tracked_files_and_preserves_local_files(tmp_path, monkeypatch):
+def fake_snapshot(root, text="model"):
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "encoder").mkdir()
+    (root / "encoder" / "model.onnx").write_text(text)
+
+
+def test_download_publish_populates_an_empty_output_without_inventory_files(tmp_path, monkeypatch):
     huggingface_hub = pytest.importorskip("huggingface_hub")
-
-    def fake_snapshot(repo_id, revision=None, local_dir=None):
-        root = Path(local_dir)
-        (root / "encoder").mkdir(parents=True)
-        (root / "encoder" / "model.onnx").write_text(revision or "new")
-        if revision == "old":
-            (root / "stale.txt").write_text("stale")
-
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo_id, revision=None, local_dir=None: fake_snapshot(local_dir, revision or "model"))
     out = tmp_path / "out"
-    args = argparse.Namespace(output=out, published_revision="old")
-    script.download_published(args)
-    assert (out / "stale.txt").is_file()
-    (out / "local-notes.txt").write_text("keep")
-
-    args.published_revision = "new"
-    script.download_published(args)
-    assert not (out / "stale.txt").exists()
-    assert (out / "local-notes.txt").read_text() == "keep"
-    assert (out / "encoder" / "model.onnx").read_text() == "new"
+    script.download_published(argparse.Namespace(output=out, published_revision="rev", zip=True))
+    assert (out / "encoder" / "model.onnx").read_text() == "rev"
+    assert (out / "REPACKAGED.txt").is_file()
+    assert not list(out.glob("*.published-files")) and not (out / ".modelsuite-published-files").exists()
 
 
-def test_download_publish_refuses_to_replace_an_untracked_non_empty_directory(tmp_path, monkeypatch):
+def test_download_publish_refuses_to_replace_a_non_empty_directory(tmp_path, monkeypatch):
     huggingface_hub = pytest.importorskip("huggingface_hub")
-
-    def fake_snapshot(repo_id, revision=None, local_dir=None):
-        Path(local_dir).mkdir(parents=True, exist_ok=True)
-        (Path(local_dir) / "model.onnx").write_text("model")
-
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo_id, revision=None, local_dir=None: fake_snapshot(local_dir))
     out = tmp_path / "out"
     out.mkdir()
     (out / "important.txt").write_text("do not delete")
     with pytest.raises(SystemExit, match="not empty"):
-        script.download_published(argparse.Namespace(output=out, published_revision=None))
-    assert (out / "important.txt").is_file()
+        script.download_published(argparse.Namespace(output=out, published_revision=None, zip=False))
+    assert (out / "important.txt").read_text() == "do not delete"
+    assert not (out / "encoder").exists()
 
 
 def test_2048_validated_conversion_fails_before_expensive_work(tmp_path):
@@ -55,7 +44,6 @@ def test_2048_validated_conversion_fails_before_expensive_work(tmp_path):
     with pytest.raises(SystemExit, match="512-slot cache"):
         script.convert(args)
     assert not (tmp_path / "work").exists()
-
 
 
 def test_decoder_validate_fail_text_is_treated_as_failure(monkeypatch, tmp_path, capsys):
@@ -67,40 +55,3 @@ def test_decoder_validate_fail_text_is_treated_as_failure(monkeypatch, tmp_path,
     with pytest.raises(SystemExit, match="parity validation failed"):
         script.run_parity_gate(["python", "export_decoder.py"], tmp_path)
     assert "VALIDATE FAIL" in capsys.readouterr().out
-
-
-
-def test_tracked_inventory_cannot_delete_outside_output(tmp_path, monkeypatch):
-    huggingface_hub = pytest.importorskip("huggingface_hub")
-
-    def fake_snapshot(repo_id, revision=None, local_dir=None):
-        Path(local_dir).mkdir(parents=True, exist_ok=True)
-        (Path(local_dir) / "model.onnx").write_text("model")
-
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
-    out = tmp_path / "out"
-    out.mkdir()
-    (tmp_path / "out.published-files").write_text("../victim.txt\n")
-    victim = tmp_path / "victim.txt"
-    victim.write_text("keep")
-    with pytest.raises(SystemExit, match="invalid tracked artifact path"):
-        script.download_published(argparse.Namespace(output=out, published_revision=None, zip=False))
-    assert victim.read_text() == "keep"
-
-
-def test_zip_mode_rejects_untracked_local_files(tmp_path, monkeypatch):
-    huggingface_hub = pytest.importorskip("huggingface_hub")
-
-    def fake_snapshot(repo_id, revision=None, local_dir=None):
-        Path(local_dir).mkdir(parents=True, exist_ok=True)
-        (Path(local_dir) / "model.onnx").write_text("model")
-
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
-    out = tmp_path / "out"
-    args = argparse.Namespace(output=out, published_revision=None, zip=False)
-    script.download_published(args)
-    (out / "notes.txt").write_text("local")
-    args.zip = True
-    with pytest.raises(SystemExit, match="not part of the published artifact"):
-        script.download_published(args)
-    assert (out / "notes.txt").is_file()

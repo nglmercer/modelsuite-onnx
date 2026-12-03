@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 EXPORTER_REPO = "https://github.com/wesleymatosdev/unlimited-svg-web.git"
 EXPORTER_COMMIT = "2c29524bd1237a1655c275ea4fa5452f87ff5eac"
@@ -140,23 +140,14 @@ def convert(args: argparse.Namespace) -> Path:
     return out
 
 
-def tracked_files(marker: Path) -> list[str]:
-    files = []
-    for rel in marker.read_text().splitlines():
-        p = PurePosixPath(rel)
-        if not rel or p.is_absolute() or rel.startswith("/") or ".." in p.parts or rel in (".", "./"):
-            raise SystemExit(f"invalid tracked artifact path in {marker}: {rel!r}; refusing to delete anything")
-        files.append(rel)
-    return files
-
-
 def download_published(args: argparse.Namespace) -> Path:
     try:
         from huggingface_hub import snapshot_download
     except ImportError as exc:
         raise SystemExit("huggingface_hub is required: pip install 'huggingface_hub>=0.36'") from exc
     out = args.output.resolve()
-    marker = out.parent / (out.name + ".published-files")
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"output directory {out} is not empty; choose a new or empty output directory so no local files are deleted or mixed into the artifact")
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as td:
         stage = Path(td) / "artifact"
@@ -165,34 +156,11 @@ def download_published(args: argparse.Namespace) -> Path:
         (stage / "REPACKAGED.txt").write_text(
             f"These files were downloaded from https://huggingface.co/{PUBLISHED_MODEL}\n"
             "They are the published ONNX conversion, not a fresh conversion produced in this run.\n")
-        files = sorted(str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file())
-        if out.exists():
-            if marker.exists():
-                for rel in tracked_files(marker):
-                    victim = out / rel
-                    if victim.is_file() or victim.is_symlink():
-                        victim.unlink()
-                for d in sorted((p for p in out.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-                    try:
-                        d.rmdir()
-                    except OSError:
-                        pass
-            elif any(out.iterdir()):
-                raise SystemExit(f"output directory {out} is not empty and was not previously written by --download-published; "
-                                 "choose an empty output directory so local files are not deleted")
-        else:
-            out.mkdir(parents=True)
-        for rel in files:
-            src, dst = stage / rel, out / rel
+        out.mkdir(parents=True, exist_ok=True)
+        for src in sorted(p for p in stage.rglob("*") if p.is_file()):
+            dst = out / src.relative_to(stage)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), dst)
-        marker.write_text("\n".join(files) + "\n")
-        if getattr(args, "zip", False):
-            wanted = set(files)
-            extras = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file() and str(p.relative_to(out)) not in wanted)
-            if extras:
-                raise SystemExit(f"output contains local file(s) not part of the published artifact ({', '.join(extras[:5])}); "
-                                 "move them away or choose a clean output before using --zip")
     return out
 
 

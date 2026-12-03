@@ -88,3 +88,15 @@ def test_moe_quantize_supports_long_output_names(tmp_path):
     dst = tmp_path / (("x" * 245) + ".onnx")
     quantize_moe_gather_int8(src, dst, check=True)
     assert dst.is_file() and (tmp_path / (dst.name + ".data")).is_file()
+
+
+def test_moe_quantize_rejects_directory_output_without_moving_it(tmp_path):
+    pytest.importorskip("onnx")
+    src = tmp_path / "moe.onnx"
+    _tiny_moe_model(src)
+    dst = tmp_path / "existing.onnx"
+    dst.mkdir()
+    with pytest.raises(Exception, match="non-file output path"):
+        quantize_moe_gather_int8(src, dst)
+    assert dst.is_dir()
+    assert not list(tmp_path.glob("*.bak-*"))

@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from ..core.errors import ModelSuiteError
+
 
 def publish_onnx_pair(tmp_model: Path, tmp_data: Path, dst: Path, dst_data: Path) -> None:
     """Publish graph+external data with rollback backups.
@@ -12,6 +14,9 @@ def publish_onnx_pair(tmp_model: Path, tmp_data: Path, dst: Path, dst_data: Path
     Existing files are first renamed aside, the weights are moved before the graph, and any
     failure restores the previous pair. Backups use a process-local suffix in the same directory.
     """
+    for target in (dst, dst_data):
+        if target.exists() and not target.is_file():
+            raise ModelSuiteError(f"refusing to replace non-file output path: {target}")
     suffix = f".bak-{os.getpid()}"
     backups: list[tuple[Path, Path]] = []
     try:

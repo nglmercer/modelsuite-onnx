@@ -1,6 +1,7 @@
 """ONNX Runtime MatMulNBits weight-only quantization."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,29 +120,39 @@ def quantize_matmul_weights(
     config = DefaultWeightOnlyQuantConfig(block_size=block_size, is_symmetric=symmetric, bits=bits)
     quantizer = MatMulNBitsQuantizer(str(src), algo_config=config)
     quantizer.process()
-    for stale in (dst, dst.parent / (dst.name + ".data")):
+    tmp = dst.with_name(dst.name + f".tmp-{os.getpid()}.onnx")
+    tmp_data = tmp.parent / (tmp.name + ".data")
+    for stale in (tmp, tmp_data):
         if stale.exists():
             stale.unlink()
-
-    quantizer.model.save_model_to_file(str(dst), use_external_data_format=True)
     try:
-        import onnx
-        quantized_model = onnx.load(str(dst), load_external_data=False)
-        quantized_ops = _count_quantized_ops(quantized_model.graph)
-    except Exception:
-        quantized_ops = 0
-    if quantized_ops <= input_quantized_ops:
+        quantizer.model.save_model_to_file(str(tmp), use_external_data_format=True)
+        try:
+            import onnx
+            quantized_model = onnx.load(str(tmp), load_external_data=False)
+            quantized_ops = _count_quantized_ops(quantized_model.graph)
+        except Exception:
+            quantized_ops = 0
+        if quantized_ops <= input_quantized_ops:
+            raise ModelSuiteError("no additional MatMul weights were quantized; this command does not rewrite Gemm-only graphs")
+
+        if check:
+            import onnxruntime as ort
+            try:
+                ort.InferenceSession(str(tmp), providers=["CPUExecutionProvider"])
+            except Exception as exc:
+                raise ModelSuiteError(f"quantized model failed ONNX Runtime load check: {exc}") from exc
+
         for stale in (dst, dst.parent / (dst.name + ".data")):
             if stale.exists():
                 stale.unlink()
-        raise ModelSuiteError("no additional MatMul weights were quantized; this command does not rewrite Gemm-only graphs")
+        os.replace(tmp, dst)
+        if tmp_data.exists():
+            os.replace(tmp_data, dst.parent / (dst.name + ".data"))
+    finally:
+        for stale in (tmp, tmp_data):
+            if stale.exists():
+                stale.unlink()
     output_bytes = _tree_bytes(dst)
-
-    if check:
-        import onnxruntime as ort
-        try:
-            ort.InferenceSession(str(dst), providers=["CPUExecutionProvider"])
-        except Exception as exc:
-            raise ModelSuiteError(f"quantized model failed ONNX Runtime load check: {exc}") from exc
 
     return WeightQuantizationResult(dst, input_bytes, output_bytes, bits, block_size, symmetric)

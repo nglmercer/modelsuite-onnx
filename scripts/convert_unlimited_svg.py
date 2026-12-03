@@ -38,6 +38,15 @@ def run(cmd: list[str], cwd: Path | None = None) -> None:
     subprocess.run(list(map(str, cmd)), cwd=cwd, check=True)
 
 
+def run_parity_gate(cmd: list[str], cwd: Path) -> None:
+    """Run a validator whose upstream script prints VALIDATE FAIL without exiting nonzero."""
+    print("+", " ".join(map(str, cmd)), flush=True)
+    proc = subprocess.run(list(map(str, cmd)), cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(proc.stdout, end="", flush=True)
+    if proc.returncode or "VALIDATE FAIL" in proc.stdout:
+        raise SystemExit("decoder parity validation failed; refusing to export or package the decoder")
+
+
 def clone_exporter(work: Path) -> Path:
     repo = work / "unlimited-svg-web"
     if not (repo / ".git").exists():
@@ -82,9 +91,9 @@ Source model: https://huggingface.co/{UPSTREAM_MODEL} (`{args.revision}`)
 Exporter: {EXPORTER_REPO} (`{EXPORTER_COMMIT}`, MIT license)
 Image size: {args.image_size}; decoder cache slots: {args.cache_slots}
 
-The encoder and decoder graphs were produced by the exporter's parity-gated scripts
-(`scripts/export_encoder.py`, `scripts/export_decoder.py`). Read those reports in the terminal/log:
-the export is intentionally refused when the ONNX output does not reproduce the PyTorch reference.
+The encoder graph is always ONNX-vs-PyTorch checked. The decoder mode was `{args.decoder_mode}`:
+`both` means the fp32/fp16 parity gate passed before export; `export` means that gate was intentionally skipped.
+Read the terminal/log for the measured parity report.
 
 Licenses: upstream model/code is MIT (see `LICENSE-upstream`); the exporter is MIT
 (see `LICENSE-exporter`). Preserve both notices when redistributing the converted weights.
@@ -93,6 +102,9 @@ Licenses: upstream model/code is MIT (see `LICENSE-upstream`); the exporter is M
 
 
 def convert(args: argparse.Namespace) -> Path:
+    if args.image_size == 2048 and args.decoder_mode in ("validate", "both"):
+        raise SystemExit("the pinned decoder validator uses a fixed 512-slot cache, too small for the 1060-token 2048 px prompt; "
+                         "use --image-size 1024 for a validated conversion or --decoder-mode export for an unvalidated 2048 px export")
     work = args.workdir.resolve()
     out = args.output.resolve()
     repo = clone_exporter(work)
@@ -108,7 +120,7 @@ def convert(args: argparse.Namespace) -> Path:
         enc_cmd.append("--fp16")
     run(enc_cmd, cwd=repo)
     if args.decoder_mode in ("validate", "both"):
-        run([str(py), "scripts/export_decoder.py", "--mode", "validate", "--cache-slots", str(args.cache_slots), "--ref", str(ref_dir)], cwd=repo)
+        run_parity_gate([str(py), "scripts/export_decoder.py", "--mode", "validate", "--cache-slots", str(args.cache_slots), "--ref", str(ref_dir)], cwd=repo)
     if args.decoder_mode in ("export", "both"):
         run([str(py), "scripts/export_decoder.py", "--mode", "export", "--cache-slots", str(args.cache_slots), "--ref", str(ref_dir)], cwd=repo)
 
@@ -134,6 +146,7 @@ def download_published(args: argparse.Namespace) -> Path:
     except ImportError as exc:
         raise SystemExit("huggingface_hub is required: pip install 'huggingface_hub>=0.36'") from exc
     out = args.output.resolve()
+    marker = out / ".modelsuite-published-files"
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as td:
         stage = Path(td) / "artifact"
@@ -142,9 +155,28 @@ def download_published(args: argparse.Namespace) -> Path:
         (stage / "REPACKAGED.txt").write_text(
             f"These files were downloaded from https://huggingface.co/{PUBLISHED_MODEL}\n"
             "They are the published ONNX conversion, not a fresh conversion produced in this run.\n")
+        files = sorted(str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file())
         if out.exists():
-            shutil.rmtree(out)
-        shutil.move(str(stage), out)
+            if marker.exists():
+                for rel in marker.read_text().splitlines():
+                    victim = out / rel
+                    if victim.is_file() or victim.is_symlink():
+                        victim.unlink()
+                for d in sorted((p for p in out.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+                    try:
+                        d.rmdir()
+                    except OSError:
+                        pass
+            elif any(out.iterdir()):
+                raise SystemExit(f"output directory {out} is not empty and was not previously written by --download-published; "
+                                 "choose an empty output directory so local files are not deleted")
+        else:
+            out.mkdir(parents=True)
+        for rel in files:
+            src, dst = stage / rel, out / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), dst)
+        marker.write_text("\n".join(files) + "\n")
     return out
 
 

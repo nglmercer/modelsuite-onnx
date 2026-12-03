@@ -7,7 +7,10 @@ only the selected expert rows.
 """
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -212,23 +215,33 @@ def quantize_moe_gather_int8(
     for init in new_initializers:
         model.graph.initializer.add().CopyFrom(init)
 
-    for stale in (dst, dst.parent / external_name):
-        if stale.exists():
-            stale.unlink()
+    tmpdir = Path(tempfile.mkdtemp(prefix=dst.name + ".tmp-", dir=dst.parent))
+    tmp = tmpdir / dst.name
+    tmp_data = tmpdir / external_name
+    try:
+        onnx.save_model(model, str(tmp), save_as_external_data=True, all_tensors_to_one_file=True, location=external_name, size_threshold=0)
 
-    onnx.save_model(model, str(dst), save_as_external_data=True, all_tensors_to_one_file=True, location=external_name, size_threshold=0)
+        if check:
+            try:
+                import onnxruntime as ort
+            except ImportError as exc:
+                raise ModelSuiteError("onnxruntime is required for --check (pip install 'modelsuite[onnx]')") from exc
+            try:
+                ort.InferenceSession(str(tmp), providers=["CPUExecutionProvider"])
+            except Exception as exc:
+                raise ModelSuiteError(f"quantized model failed ONNX Runtime load check: {exc}") from exc
+
+        for stale in (dst, dst.parent / external_name):
+            if stale.exists():
+                stale.unlink()
+        os.replace(tmp, dst)
+        if tmp_data.exists():
+            os.replace(tmp_data, dst.parent / external_name)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
     external = dst.parent / external_name
     output_bytes = dst.stat().st_size + (external.stat().st_size if external.exists() else 0)
-
-    if check:
-        try:
-            import onnxruntime as ort
-        except ImportError as exc:
-            raise ModelSuiteError("onnxruntime is required for --check (pip install 'modelsuite[onnx]')") from exc
-        try:
-            ort.InferenceSession(str(dst), providers=["CPUExecutionProvider"])
-        except Exception as exc:
-            raise ModelSuiteError(f"quantized model failed ONNX Runtime load check: {exc}") from exc
 
     return MoEQuantizationResult(
         output=dst,

@@ -12,6 +12,7 @@ already-published conversion instead of converting the weights yourself.
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import shutil
 import subprocess
@@ -63,7 +64,8 @@ def download_checkpoint(repo: Path, revision: str) -> Path:
         raise SystemExit("huggingface_hub is required: pip install 'huggingface_hub>=0.36'") from exc
     dst = repo / "weights" / "hf"
     dst.mkdir(parents=True, exist_ok=True)
-    snapshot_download(UPSTREAM_MODEL, revision=revision, local_dir=dst)
+    kwargs = {"local_dir_use_symlinks": False} if "local_dir_use_symlinks" in inspect.signature(snapshot_download).parameters else {}
+    snapshot_download(UPSTREAM_MODEL, revision=revision, local_dir=dst, **kwargs)
     shutil.rmtree(dst / ".cache", ignore_errors=True)       # hub metadata, not checkpoint content
     return dst / "model-00001-of-000001.safetensors"
 
